@@ -720,7 +720,8 @@ class ConfigPanelApp:
     # GUI 保存其他设置时不能用旧的内存值覆盖它们.
     _RUNTIME_OWNED_KEYS = ("KARMA_ADJUST_REMAINING", "KARMA_MAINTAIN")
 
-    def __init__(self, version, msg_queue):
+    def __init__(self, version, msg_queue, browser_mode=False):
+        self.browser_mode = browser_mode
         # 与上次运行的版本不同, 说明刚刚更新过, 这时才需要清理 MOTW.
         # 这里直接读原始配置, 以便在加载 CLR 之前就知道是否发生过版本更新.
         try:
@@ -735,18 +736,19 @@ class ConfigPanelApp:
         # 下载通知 (发现新版本可下载) 不会走到这里, 也不会触发清理.
         self._changelog_text = _load_changelog() if version_changed else ""
 
-        # 先确认 .NET / WebView2 可用, 否则 create_window 会直接让进程崩溃.
-        try:
-            self._preflight = PreflightCheck(version_changed=version_changed)
-        except Exception:
-            # 检查本身出错时不应阻止程序启动.
-            logger.exception("启动前环境检查出错, 已跳过")
-            self._preflight = {"ok": True, "warnings": [],
-                               "window_size": (1158, 820)}
-        if not self._preflight["ok"]:
-            ShowPreflightErrorAndExit(self._preflight)
-        for warning in self._preflight["warnings"]:
-            logger.warning(warning)
+        if not browser_mode:
+            # 先确认 .NET / WebView2 可用, 否则 create_window 会直接让进程崩溃.
+            try:
+                self._preflight = PreflightCheck(version_changed=version_changed)
+            except Exception:
+                # 检查本身出错时不应阻止程序启动.
+                logger.exception("启动前环境检查出错, 已跳过")
+                self._preflight = {"ok": True, "warnings": [],
+                                   "window_size": (1158, 820)}
+            if not self._preflight["ok"]:
+                ShowPreflightErrorAndExit(self._preflight)
+            for warning in self._preflight["warnings"]:
+                logger.warning(warning)
 
         self.URL = "https://github.com/arnold2957/wvd"
         self.version = version
@@ -784,27 +786,28 @@ class ConfigPanelApp:
             except Exception:
                 pass
 
-        html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
-        with open(html_path, "r", encoding="utf-8") as f:
-            html = f.read()
+        if not browser_mode:
+            html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+            with open(html_path, "r", encoding="utf-8") as f:
+                html = f.read()
 
-        window_width, window_height = self._preflight["window_size"]
-        self._window = webview.create_window(
-            self.TITLE,
-            html=html,
-            js_api=WebBridge(self),
-            width=window_width,
-            height=window_height,
-            min_size=(min(700, window_width), 160),
-            resizable=True,
-            frameless=True,
-            easy_drag=True,
-            hidden=True,
-            background_color="#ffffff",
-        )
-        self._window.events.closed += self._on_window_closed
-        # 页面加载完成后再显示窗口, 避免先出现约 0.4 秒的空白窗口.
-        self._window.events.loaded += lambda: self._window.show()
+            window_width, window_height = self._preflight["window_size"]
+            self._window = webview.create_window(
+                self.TITLE,
+                html=html,
+                js_api=WebBridge(self),
+                width=window_width,
+                height=window_height,
+                min_size=(min(700, window_width), 160),
+                resizable=True,
+                frameless=True,
+                easy_drag=True,
+                hidden=True,
+                background_color="#ffffff",
+            )
+            self._window.events.closed += self._on_window_closed
+            # 页面加载完成后再显示窗口, 避免先出现约 0.4 秒的空白窗口.
+            self._window.events.loaded += lambda: self._window.show()
 
         logger.info("**********************************")
         logger.info(_("当前版本: %s") % version)
@@ -1069,7 +1072,8 @@ class ConfigPanelApp:
             result = self._window.create_file_dialog(
                 webview.FileDialog.OPEN,
                 allow_multiple=False,
-                file_types=("可执行文件 (*.exe)", "所有文件 (*.*)"),
+                file_types=(("所有文件 (*.*)",) if sys.platform == "darwin"
+                            else ("可执行文件 (*.exe)", "所有文件 (*.*)")),
             )
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -1086,6 +1090,7 @@ class ConfigPanelApp:
         warning = None
         normal = str(path).replace("\\", "/")
         valid_suffixes = (
+            "emulator/emulator",
             "nx_device/12.0/shell/MuMuNxDevice.exe",
             "nx_device/15.0/shell/MuMuNxDevice.exe",
             "MuMu Player 12/shell/MuMuPlayer.exe",

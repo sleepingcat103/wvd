@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import copy
 import struct
+import android_emulator
 
 DUNGEON_TARGETS = BuildQuestReflection()
 
@@ -19,6 +20,7 @@ CONFIG_VAR_LIST = [
             #categor      var_name,                   type,          default_value
             ["GENERAL",   "EMU_PATH",                 tk.StringVar,  None],
             ["GENERAL",   "EMU_INDEX",                tk.IntVar,     0],
+            ["GENERAL",   "EMU_AVD",                  tk.StringVar,  ""],
             ["GENERAL",   "ADB_ADRESS",               tk.StringVar,  "127.0.0.1:16384"],
             ["GENERAL",   "LAST_VERSION",             tk.StringVar,  None],
             ["GENERAL",   "LATEST_VERSION",           tk.StringVar,  None],
@@ -238,6 +240,11 @@ def CMDLine(cmd):
         logger.info("\n".join(parts))
     return result
 def GetADBPathFromEmuPath(emu_path):
+        if sys.platform == "darwin":
+            adb_path = android_emulator.adb_path(emu_path)
+            if not os.path.isfile(adb_path) or not os.access(adb_path, os.X_OK):
+                raise FileNotFoundError(f"ADB 不存在或不可执行: {adb_path}")
+            return adb_path
         adb_path = emu_path
         adb_path = adb_path.replace("HD-Player.exe", "HD-Adb.exe") # 蓝叠
         adb_path = adb_path.replace("MuMuPlayer.exe", "adb.exe") # mumu
@@ -249,6 +256,8 @@ def GetADBPathFromEmuPath(emu_path):
         return adb_path
 def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, FORCE_RESTART_EMU = False, FORCE_RESTART_ADB = False):
     def CheckEmulator():
+        if sys.platform == "darwin":
+            return android_emulator.running_pids(setting.EMU_PATH, setting.EMU_AVD)
         result = subprocess.run(
             "tasklist /FO CSV /NH | findstr \"MuMuNxDevice.exe MuMuPlayer.exe\"",
             shell=True,
@@ -296,8 +305,7 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
                 )
             else:
                 subprocess.run(
-                    f"pkill -f {adb_path}",
-                    shell=True,
+                    [adb_path, "kill-server"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
@@ -307,6 +315,14 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
         except Exception as e:
             logger.error(_("终止模拟器进程时出错: {a}").format(a=str(e)))
     def KillEmulator():
+        if sys.platform == "darwin":
+            android_emulator.stop_emulator(setting.EMU_PATH, setting.EMU_AVD, setting.ADB_ADRESS)
+            for _attempt in range(30):
+                if not CheckEmulator():
+                    runtimeContext._RUNNING_EMU_PID = None
+                    return
+                Sleep(1)
+            raise RuntimeError("模拟器未能在 30 秒内关闭")
         emulator_name = os.path.basename(setting.EMU_PATH)
         emulator_SVC = "MuMuVMMSVC.exe"
         try:
@@ -385,7 +401,10 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
             logger.error(_("模拟器启动程序不存在: {a}".format(a=hd_player_path)))
             return False
         
-        cmd = ("\"{hd}\" control -v {a}").format(hd=hd_player_path, a=setting.EMU_INDEX)
+        if sys.platform == "darwin":
+            cmd = android_emulator.launch_command(hd_player_path, setting.EMU_AVD, setting.ADB_ADRESS)
+        else:
+            cmd = ("\"{hd}\" control -v {a}").format(hd=hd_player_path, a=setting.EMU_INDEX)
         try:
             logger.info(_("启动模拟器: {a}".format(a=cmd)))
 
@@ -394,7 +413,7 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
 
             subprocess.Popen(
                 cmd, 
-                shell=True,
+                shell=sys.platform != "darwin",
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 cwd=os.path.dirname(hd_player_path),
@@ -463,10 +482,13 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
                     Sleep(2)
 
             logger.debug(_("尝试连接到adb..."))
-            result = CMDLine(f"\"{adb_path}\" connect {setting.ADB_ADRESS}")
+            if not setting.ADB_ADRESS.startswith("emulator-"):
+                result = CMDLine(f"\"{adb_path}\" connect {setting.ADB_ADRESS}")
 
             result = CMDLine(f"\"{adb_path}\" devices")
-            if ("{a}").format(a=setting.ADB_ADRESS) in result.stdout:
+            device_states = dict(line.split()[:2] for line in result.stdout.splitlines()
+                                 if len(line.split()) >= 2 and not line.startswith("List of devices"))
+            if device_states.get(setting.ADB_ADRESS) == "device":
                 logger.info(_("成功连接到模拟器!"))
                 results_list = CheckEmulator()
                 logger.debug("{a}".format(a=results_list))
@@ -481,8 +503,11 @@ def CheckAndRecoverDevice(setting : FarmConfig, runtimeContext: RuntimeContext, 
                 logger.info(_("模拟器未运行，尝试启动..."))
                 StartEmulator()
                 logger.info(_("模拟器(应该)启动完毕.\n 尝试连接到模拟器..."))
-                result = CMDLine(f"\"{adb_path}\" connect {setting.ADB_ADRESS}")
-                if result.returncode == 0 and ("connected" in result.stdout or "already" in result.stdout):
+                if setting.ADB_ADRESS.startswith("emulator-"):
+                    result = CMDLine(f"\"{adb_path}\" -s {setting.ADB_ADRESS} get-state")
+                else:
+                    result = CMDLine(f"\"{adb_path}\" connect {setting.ADB_ADRESS}")
+                if result.returncode == 0 and (result.stdout.strip() == "device" or "connected" in result.stdout or "already" in result.stdout):
                     logger.info(_("成功连接到模拟器"))
                     break
                 logger.info(_("无法连接. 检查adb端口."))

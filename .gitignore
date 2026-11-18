@@ -3,6 +3,9 @@
 build/
 dist/
 .venv
+.python/
+.tools/
+.cache/
 
 # 临时文件
 __pycache__/

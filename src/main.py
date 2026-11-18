@@ -2,6 +2,7 @@ from gui import *
 from utils import HardExit
 
 import argparse
+import contextlib
 import os
 import queue
 import subprocess
@@ -21,14 +22,19 @@ class AppController:
     后台消息队列由一个普通线程持续消费.
     """
 
-    def __init__(self, headless, config_path):
+    def __init__(self, headless, config_path, web=False, port=8765):
         self.headless = headless
+        self.web_server = None
         self._stop = threading.Event()
         self.msg_queue = queue.Queue()
         self.main_window = None
 
         if not headless:
-            self.main_window = ConfigPanelApp(__version__, self.msg_queue)
+            self.main_window = ConfigPanelApp(__version__, self.msg_queue, browser_mode=web)
+            if web:
+                from web_ui import BrowserServer
+                RegisterConsoleHandler()
+                self.web_server = BrowserServer(WebBridge(self.main_window), port=port)
         else:
             HeadlessActive(config_path, self.msg_queue)
 
@@ -53,6 +59,21 @@ class AppController:
 
     # ------------------------------------------------------------------
     def run(self):
+        if self.web_server:
+            logger.info(f"浏览器界面: {self.web_server.url}")
+            logger.info("关闭浏览器不会停止任务；在终端按 Ctrl+C 停止服务。")
+            try:
+                self.web_server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                self._stop.set()
+                GlobalStopEvent.set()
+                if self.quest_threading:
+                    self.quest_threading.join(timeout=5)
+                self.web_server.server_close()
+                self.main_window.shutdown()
+            return
         if self.headless:
             # 无头模式没有窗口, 主线程保持存活, 让任务线程继续运行.
             while not self._stop.is_set():
@@ -187,12 +208,15 @@ def parse_args():
     """解析命令行参数"""
     parser = argparse.ArgumentParser(description='WvDAS命令行参数')
 
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         '-headless',
         '--headless',
         action='store_true',
         help='以无头模式运行程序',
     )
+    mode.add_argument('--web', action='store_true', help='通过本机浏览器运行界面')
+    parser.add_argument('--port', type=int, default=8765, help='浏览器模式端口 (默认: 8765)')
 
     parser.add_argument(
         '-config',
@@ -202,13 +226,26 @@ def parse_args():
         help='配置文件路径 (例如: c:/config.json)',
     )
 
-    return parser.parse_args()
+    # utils redirects stdout/stderr into the logger; CLI usage should still be
+    # printed directly to the terminal, before any UI has been initialized.
+    with contextlib.redirect_stdout(sys.__stdout__ or sys.stdout), \
+            contextlib.redirect_stderr(sys.__stderr__ or sys.stderr):
+        args = parser.parse_args()
+        if not 1 <= args.port <= 65535:
+            parser.error('--port 必须介于 1 和 65535 之间')
+    return args
 
 
 def main():
     args = parse_args()
 
-    controller = AppController(args.headless, args.config)
+    try:
+        controller = AppController(args.headless, args.config, web=args.web, port=args.port)
+    except OSError as exc:
+        if not args.web:
+            raise
+        print(f"无法启动浏览器模式 (127.0.0.1:{args.port}): {exc}", file=sys.__stderr__)
+        raise SystemExit(1)
     controller.run()
 
 

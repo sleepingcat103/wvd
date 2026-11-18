@@ -109,8 +109,12 @@ def RegisterConsoleHandler():
     global _console_handler_id
     if _console_handler_id is not None:
         return
+    # stdout is redirected to LoggerStream below; use the original terminal
+    # stream so headless logs reach the console instead of re-entering loguru.
+    if sys.__stdout__ is None:
+        return
     _console_handler_id = logger.add(
-        sys.stdout,
+        sys.__stdout__,
         level="INFO",
         format="{time:YYYY-MM-DD HH:mm:ss} - {level} - {message}",
         enqueue=True,
@@ -405,6 +409,8 @@ def GetImageLanguageCandidates():
     return candidates
 
 def LoadTemplateImage(shortPathOfTarget):
+    # Legacy callers use Windows separators; resource keys must work on macOS too.
+    shortPathOfTarget = shortPathOfTarget.replace("\\", "/")
     logger.debug(f"加载图片: {shortPathOfTarget}")
     image_filename = f"{shortPathOfTarget}.png"
     candidates = GetImageLanguageCandidates()

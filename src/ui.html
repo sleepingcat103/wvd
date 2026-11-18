@@ -1643,6 +1643,11 @@
 <script>
 (function () {
   "use strict";
+  const webConfig = window.WVD_WEB_CONFIG;
+  if (webConfig) {
+    document.querySelector(".win-controls").style.display = "none";
+    document.title = "WvD 浏览器界面";
+  }
 
   /* ================= 基础工具 ================= */
   const $ = (s, root) => (root || document).querySelector(s);
@@ -1684,6 +1689,7 @@
   }
 
   function armBootGuard() {
+    if (webConfig) return;
     if (window.pywebview && window.pywebview.api) { hideBootGuard(); return; }
     bootTimer = setTimeout(() => {
       if (!(window.pywebview && window.pywebview.api)) {
@@ -1757,6 +1763,37 @@
   const collapsedPlans = new Set();
 
   function api() {
+    if (webConfig && !apiPromise) {
+      let cursor = 0;
+      apiPromise = Promise.resolve(new Proxy({}, {
+        get: (_target, name) => {
+          // A Proxy must not appear to be a Promise/thenable.
+          if (name === "then") return undefined;
+          return async (...args) => {
+            if (name === "set_compact") return { ok: true };
+            if (name === "open_url") {
+              const url = new URL(args[0], location.href);
+              if (!["http:", "https:"].includes(url.protocol)) throw new Error("无效的链接");
+              window.open(url.href, "_blank", "noopener,noreferrer");
+              return { ok: true };
+            }
+            const response = await fetch("/api/" + name, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-WVD-Token": webConfig.token },
+              body: JSON.stringify({ args: name === "poll" ? [cursor] : args }),
+              signal: AbortSignal.timeout(30000),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || "界面服务没有响应");
+            if (name === "poll") {
+              cursor = data.result.cursor;
+              return data.result.events;
+            }
+            return data.result;
+          };
+        },
+      }));
+    }
     if (!apiPromise) {
       apiPromise = new Promise((resolve) => {
         if (window.pywebview && window.pywebview.api) {
@@ -2910,7 +2947,7 @@
   async function pollLoop() {
     const events = await call("poll");
     if (Array.isArray(events)) events.forEach(handleEvent);
-    pollTimer = setTimeout(pollLoop, 250);
+    pollTimer = setTimeout(pollLoop, events ? 250 : 2000);
   }
 
   /* ================= 应用状态 ================= */
@@ -3037,7 +3074,14 @@
     // 设备
     const chooseEmu = $("#chooseEmuPath");
     if (chooseEmu) chooseEmu.addEventListener("click", async () => {
-      const st = await call("choose_emu_path");
+      let st;
+      if (webConfig) {
+        const path = await uiPrompt("请输入运行此程序的电脑上的模拟器可执行文件完整路径", state.values.EMU_PATH || "", "模拟器路径");
+        if (path === null) return;
+        st = await call("save", { EMU_PATH: path.trim() });
+      } else {
+        st = await call("choose_emu_path");
+      }
       if (!st || !st.ok) return;
       if (st.cancelled) return;
       applyState(st);
@@ -3216,6 +3260,7 @@
     const st = await call("bootstrap");
     if (!st || !st.ok) {
       renderLog("ERROR", "无法读取配置。");
+      if (webConfig) showBootGuard("无法连接浏览器界面服务，请确认程序仍在运行并刷新页面");
       return;
     }
     state = st;

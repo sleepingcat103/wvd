@@ -237,6 +237,46 @@ wvdas 是一款面向手游《Wizardry Variants Daphne》（巫术 Variants Daph
 
 无头模式会直接读取配置并启动任务，日志输出到控制台与 `logs` 目录。
 
+**浏览器模式：**
+
+在项目根目录运行：
+
+```bash
+python src/main.py --web --port 8765
+# macOS 使用项目内的 Python 环境：
+.venv/bin/python src/main.py --web --port 8765
+```
+
+使用此版本源码重新打包后，也可运行 `wvd.exe --web --port 8765`。在浏览器打开
+`http://127.0.0.1:8765`，即可使用原有的设置、任务启停、战斗方案与日志界面。
+省略 `--port` 时默认使用 `8765`；端口占用时可换一个端口。
+
+浏览器模式仅监听本机，不创建桌面窗口，也不会自动启动任务，需在页面点击启动。
+关闭或刷新页面不会停止后台任务；在运行服务的终端按 `Ctrl+C` 停止。
+多个分页可分别接收日志。模拟器路径通过输入程序所在电脑上的完整路径修改。
+设置仍保存到工作目录的 `config.json`；请先停止原本的 headless 或桌面程序，
+再由浏览器界面启动任务，避免两个程序同时控制同一台模拟器。
+`--web` 与 `--headless` 不能同时使用。
+
+**macOS Android SDK 模拟器：**
+
+使用包含 Tk 的 Python 3.10 或更新版本，在项目根目录建立 `.venv`，并在该虚拟环境
+安装 `requirements-macos.txt`。运行 `.venv/bin/python src/main.py --headless`，配置文件
+仍使用项目根目录下的 `config.json`。
+在 `GENERAL` 中设置：
+
+```json
+{
+    "EMU_PATH": "/Users/你的用户名/Library/Android/sdk/emulator/emulator",
+    "EMU_AVD": "WizDaphne",
+    "ADB_ADRESS": "emulator-5554"
+}
+```
+
+`EMU_AVD` 为 `emulator -list-avds` 列出的 AVD 名称。ADB 自动使用同一 SDK 下的
+`platform-tools/adb`。启动和重启使用 `-avd <名称> -port 5554`；关闭时仅针对配置的
+AVD，不使用 Windows 的 MuMu 指令。`EMU_INDEX` 在 macOS SDK 模拟器模式下不使用。
+
 ### 5. 配置文件
 
 - 配置文件为工作目录下的 `config.json`，由图形界面自动保存。
