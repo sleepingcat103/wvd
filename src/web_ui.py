@@ -23,13 +23,14 @@ METHODS = frozenset({
 class BrowserServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, bridge, port=8765):
+    def __init__(self, bridge, port=8765, html=None):
         self.bridge = bridge
         self.token = secrets.token_urlsafe(32)
         self.api_lock = threading.RLock()
         self.events = deque(maxlen=2000)
         self.sequence = 0
-        html = Path(__file__).with_name('ui.html').read_text(encoding='utf-8')
+        if html is None:
+            html = Path(__file__).with_name('ui.html').read_text(encoding='utf-8')
         config = json.dumps({'token': self.token})
         self.html = html.replace('<head>', '<head><script>window.WVD_WEB_CONFIG = '
                                  + config + ';</script>', 1).encode('utf-8')

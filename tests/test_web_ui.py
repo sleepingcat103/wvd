@@ -58,6 +58,16 @@ class BrowserServerTests(unittest.TestCase):
         self.assertEqual(response.getheader('Cache-Control'), 'no-store')
         connection.close()
 
+    def test_localized_html_keeps_browser_transport(self):
+        server = BrowserServer(self.bridge, port=0,
+                               html='<head></head><body>English UI</body>')
+        try:
+            self.assertIn(b'English UI', server.html)
+            self.assertIn(server.token.encode(), server.html)
+            self.assertIn(b'window.WVD_WEB_CONFIG', server.html)
+        finally:
+            server.server_close()
+
     def test_existing_bridge_operations(self):
         self.assertTrue(self.request('bootstrap')[1]['result']['ok'])
         self.assertEqual(self.request('save', [{'EMU_PATH': '/sdk/emulator/emulator'}])[1]

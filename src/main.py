@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-__version__ = '3.2.16'
+__version__ = '3.2.18'
 OWNER = "arnold2957"
 REPO = "wvd"
 
@@ -34,7 +34,8 @@ class AppController:
             if web:
                 from web_ui import BrowserServer
                 RegisterConsoleHandler()
-                self.web_server = BrowserServer(WebBridge(self.main_window), port=port)
+                self.web_server = BrowserServer(
+                    WebBridge(self.main_window), port=port, html=self.main_window.ui_html)
         else:
             HeadlessActive(config_path, self.msg_queue)
 
