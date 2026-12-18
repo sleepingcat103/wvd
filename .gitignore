@@ -2,7 +2,6 @@
 *.spec
 build/
 dist/
-dist-fixed/
 .venv
 .python/
 .tools/
