@@ -1,4 +1,3 @@
-
 from ppadb.client import Client as AdbClient
 from utils import *
 from enum import Enum
@@ -53,6 +52,7 @@ CONFIG_VAR_LIST = [
             ["GENERAL",   "AM_REFRESH_TIME",                        tk.StringVar,  None],
             ["GENERAL",   "GET_DAILY_SUPPLY",                       tk.BooleanVar, False],
             ["GENERAL",   "ACTIVE_DAILY_MISSION",                   tk.BooleanVar, False],
+            ["GENERAL",   "ACTIVE_GUILD_DISPATCH_CHECK",            tk.BooleanVar, False],
             
             ["TEMPLATE",   "TASK_POINT_STRATEGY",                   dict,          {}],
             ["TEMPLATE",   "QUICK_DISARM_CHEST",                    tk.BooleanVar, False],
@@ -128,6 +128,7 @@ class RuntimeContext:
     TASK_STEP_INDEX = 0
     REASSEMBLE_PARTY_PERIOD_INDEX = 0
     RESTART_EMU_TIMESTAMP = None # 上次启动/重启模拟器的时间戳.
+    GUILD_DISPATCH_CHECK_TIMESTAMP = None # 上次执行工会蓝色区域检查的时间戳.
     _SKIP_SCREENSHOT_WARNING = False # 截图返回是否包含错误代码.
 
     @staticmethod
@@ -1275,6 +1276,8 @@ def Factory():
         Quit = "quit"
     def ShouldEmulatorRestart():
         """是否到了定时强制重启模拟器的时间点."""
+        if not setting.ACTIVE_RESTART_EMU:
+            return False
         interval = setting.MAXIMUM_TIME_INTERVALS_BETWEEN_RESTARTING_EMU
         if not interval or interval <= 0:
             return False
@@ -1289,7 +1292,7 @@ def Factory():
             position = pos
 
         if position is not None:
-            FindCoordsOrElseExecuteFallbackAndWait("daily/mission",[position],1)
+            FindCoordsOrElseExecuteFallbackAndWait("daily/mission",[position],2)
             while pos:=CheckIf(ScreenShot(),"daily/notice_mission_large",[[801, 630, 17, 17]]):
                 Press(pos)
                 Sleep(3)
@@ -1325,6 +1328,42 @@ def Factory():
         utc9_ts = time.time() + 9 * 3600
         today = int(utc9_ts // 86400)
         ShouldGetDailySupply._last_day = today
+
+    def ShouldCheckGuildBlue():
+        """是否到了每4小时检查工会蓝色区域的时间点."""
+        if not setting.ACTIVE_GUILD_DISPATCH_CHECK:
+            return False
+        interval = 4 * 3600
+        last = runtimeContext.GUILD_DISPATCH_CHECK_TIMESTAMP
+        return last is None or (time.time() - last >= interval)
+
+    def CheckGuildBlue():
+
+        def _check_guild_dispatch():
+            # 1. 进入 guild, 直到能看到 Edit 界面
+            FindCoordsOrElseExecuteFallbackAndWait("Edit", ["guild", [1, 1]], 1)
+            Sleep(1)
+
+            # 2. 检查特定小区域的像素
+            scn = ScreenShot()
+            pos = CheckIf(scn, "guild_dispatch_complete", [579, 346, 20, 20])
+
+            if not pos:
+                logger.info(_("工会派遣未完成."))
+                return
+
+            # 3. 点击该位置
+            Press(pos)
+
+            # 4. 等待并检测特定区域的文字
+            FindCoordsOrElseExecuteFallbackAndWait(["Edit","Inn"], [[1, 1], "dispatch_again"], 1)
+
+        RestartableSequenceExecution(
+            lambda: _check_guild_dispatch(),
+            lambda: FindCoordsOrElseExecuteFallbackAndWait("Inn", ["return", "leave"], 1),
+        )
+
+        runtimeContext.GUILD_DISPATCH_CHECK_TIMESTAMP = time.time()
         
     def ShouldReassembleParty():
         """是否到了定时重置队伍的时间点."""
@@ -1622,6 +1661,7 @@ def Factory():
                         or ShouldReassembleParty()                          # 定时重置队伍
                         or ShouldGetDailySupply()                           # 每日补给
                         or ShouldEmulatorRestart()                          # 定时重启模拟器
+                        or ShouldCheckGuildBlue()                           # 定时检查工会蓝色区域
                     ):
                     FindCoordsOrElseExecuteFallbackAndWait("Inn",["return",[1,1]],1)
                     return State.Inn,DungeonState.Quit, screen
@@ -1653,6 +1693,7 @@ def Factory():
                         or ShouldReassembleParty()
                         or ShouldGetDailySupply()
                         or ShouldEmulatorRestart()
+                        or ShouldCheckGuildBlue()
                     ):
                     Press(pos)
                     if quest._RTT:
@@ -1840,6 +1881,8 @@ def Factory():
             runtimeContext.REASSEMBLE_PARTY_PERIOD_INDEX = int(runtimeContext._TOTALTIME // (interval * 3600))
         if ShouldGetDailySupply():
             GetDailySupply()
+        if ShouldCheckGuildBlue():
+            CheckGuildBlue()
         if setting.ACTIVE_DAILY_MISSION:
             GetDailyMissionReward()
         if not runtimeContext._MEET_CHEST_OR_COMBAT:
@@ -2618,12 +2661,12 @@ def Factory():
                                 
                             if tar in ["mark_auto","chest_auto"]:
                                 lastscreen = ScreenShot()
-                                if CheckIf(lastscreen,"NoChestCanBeFound") or CheckIf(lastscreen,"theRouteToTheDestinationCannotBeFound"):
+                                if CheckIf(lastscreen,"NoChestCanBeFound") or CheckIf(lastscreen,"theRouteToTheDestinationCannotBeFound") or CheckIf(lastscreen, "nomarkerscanbefound"):
                                     TargetPointComplete()
                                     logger.info(_("退出自动搜索."))
                                     return DungeonState.Dungeon
                                 lastscreen = ScreenShot()
-                                if CheckIf(lastscreen,"NoChestCanBeFound") or CheckIf(lastscreen,"theRouteToTheDestinationCannotBeFound"):
+                                if CheckIf(lastscreen,"NoChestCanBeFound") or CheckIf(lastscreen,"theRouteToTheDestinationCannotBeFound") or CheckIf(lastscreen, "nomarkerscanbefound"):
                                     TargetPointComplete()
                                     logger.info(_("退出自动搜索."))
                                     return DungeonState.Dungeon
@@ -2790,7 +2833,8 @@ def Factory():
                         # RestartableSequenceExecution 捕获后会重跑 lambda; 此时时间戳
                         # 已被刷新, ShouldEmulatorRestart() 返回 False, 不会重复重启.
                         RestartableSequenceExecution(
-                            lambda: restartGame(force_restart_EMU=True))
+                            lambda: restartGame(force_restart_EMU=True)
+                            if ShouldEmulatorRestart() else None)
 
                         # 模拟器重启后游戏回到标题界面, 重新做状态识别.
                         state = None
